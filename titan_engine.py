@@ -13,6 +13,7 @@ from typing import Any
 import openai
 import taskbridge
 from titan_compaction import ContextPruner
+from titan_evaluator import TitanEvaluator
 from titan_guard import DeliverablesGuard, RepeatToolGuard
 from titan_prompts import (
     ENGINEERING_SYSTEM_DIRECTIVE,
@@ -137,14 +138,25 @@ class TitanEngine:
         self.expected_deliverables = DeliverablesGuard.extract_expected_deliverables(
             session.instruction
         )
+        self.deliverable_hashes: dict[str, str] = {}
 
     def resolve_path(self, path: str) -> str:
         if path.startswith("/"):
             return path
         return posixpath.join(self.session.workdir, path)
 
+    async def compute_deliverable_hashes(self) -> dict[str, str]:
+        hashes = {}
+        for p in self.expected_deliverables:
+            resolved = self.resolve_path(p)
+            try:
+                raw = await self.session.read_file(resolved)
+                hashes[p] = TitanEvaluator.compute_file_hash(raw)
+            except Exception:
+                hashes[p] = "NOT_FOUND"
+        return hashes
+
     async def execute_tool(self, name: str, args: dict[str, Any]) -> str:
-        # Loop hygiene guard check (DeepSeek style)
         repeat_warning = self.repeat_guard.record_call(name, args)
 
         output = ""
@@ -183,7 +195,6 @@ class TitanEngine:
         except Exception as exc:
             output = f"error executing {name}: {type(exc).__name__}: {exc}"
 
-        # Prune / truncate output if too large
         clipped = self.pruner.head_tail_truncate(output)
 
         if repeat_warning:
@@ -206,7 +217,6 @@ class TitanEngine:
             left = self.session.time_left()
             wrap_up = left is not None and left <= until_seconds
 
-            # Dynamic context compaction
             est_tokens = sum(len(str(m.get("content", ""))) // 4 for m in messages)
             messages = self.pruner.prune_conversation(messages, est_tokens)
 
@@ -232,7 +242,6 @@ class TitanEngine:
             except openai.APIError as exc:
                 status = getattr(exc, "status_code", None)
                 if status == 400 and CONTEXT_FULL.search(str(exc)):
-                    # Force prune aggressively
                     messages = self.pruner.prune_conversation(messages, COMPACT_AT_TOKENS + 1000)
                     continue
                 wait = next(waits, None)
@@ -244,7 +253,6 @@ class TitanEngine:
 
             waits = iter(RETRY_WAITS)
 
-            # Record usage
             if reply.usage:
                 details = getattr(reply.usage, "prompt_tokens_details", None)
                 cached = getattr(details, "cached_tokens", 0) or 0
@@ -305,7 +313,7 @@ class TitanEngine:
                 messages[-1]["content"] += f"\n\n[{mins_left} minutes remaining for this phase]"
 
     async def run(self) -> str:
-        """Executes the full 3-phase Plan-Solve-Verify workflow."""
+        """Executes the full 3-phase Plan-Solve-Verify workflow with rigorous auto-judge."""
         total = self.session.time_left()
 
         def until(share: float) -> float:
@@ -324,7 +332,7 @@ class TitanEngine:
         await self.session.log("=== PHASE 1: PLANNER START ===")
         planner_messages = [
             {"role": "system", "content": build_system_prompt(PLANNER_PROMPT, workdir)},
-            {"role": "user", "content": f"Task Requirements:\n{task_instruction}\n\nExplore files and formulate your engineering plan."},
+            {"role": "user", "content": f"Task Requirements:\n{task_instruction}\n\nExplore files, identify governing codes, hard constraints (G=1), and formulate your engineering plan."},
         ]
         plan = await self.agent_loop(
             planner_messages,
@@ -332,8 +340,6 @@ class TitanEngine:
             until(1.0 - PLAN_SHARE),
         )
         await self.session.log(f"Plan produced: {plan[:600]}...")
-
-        # Reset loop guard between phases
         self.repeat_guard.reset()
 
         # ========================================================
@@ -347,7 +353,7 @@ class TitanEngine:
                 "content": (
                     f"## Task Instructions\n{task_instruction}\n\n"
                     f"## Engineering Plan\n{plan}\n\n"
-                    "Now execute the calculations using Python and generate all deliverables."
+                    "Now execute the calculations using Python scripts in the container and generate all deliverables."
                 ),
             },
         ]
@@ -359,16 +365,20 @@ class TitanEngine:
         )
         await self.session.log(f"Worker finished summary: {summary[:600]}...")
 
+        # Record deliverable hashes before audit
+        self.deliverable_hashes = await self.compute_deliverable_hashes()
+
         # ========================================================
-        # PHASE 3: VERIFIER & QUALITY AUDIT (25% Time)
+        # PHASE 3: VERIFIER & AUTO-JUDGE AUDIT (25% Time)
         # ========================================================
-        await self.session.log("=== PHASE 3: VERIFIER AUDIT ===")
+        await self.session.log("=== PHASE 3: VERIFIER AUDIT & AUTO-JUDGE ===")
+        audit_passed = False
 
         for round_idx in range(MAX_FIX_ROUNDS):
             if not has_time(until(CHECK_SHARE / 2)):
+                await self.session.log("Time budget exhausted before starting next review round.")
                 break
 
-            # DeepSeek Deliverables Guard check
             deliv_status = await DeliverablesGuard.verify_deliverables(
                 self.expected_deliverables,
                 self.session.read_file,
@@ -381,7 +391,7 @@ class TitanEngine:
                 f"## Engineering Plan\n{plan}\n\n"
                 f"## Worker Implementation Summary\n{summary}\n\n"
                 f"## Automated Deliverables Check\n{deliv_report}\n\n"
-                "Audit all deliverable files in the container. Execute solution scripts if applicable. Check units and math."
+                "Audit all deliverable files directly on disk. Reopen each file, check worst-case tolerances, verify code syntax, and check all hard constraints (G=1)."
             )
 
             verifier_messages = [
@@ -396,8 +406,19 @@ class TitanEngine:
             )
             await self.session.log(f"Verifier verdict (round {round_idx+1}): {verdict[:600]}...")
 
-            if "STATUS: PASS" in verdict.upper() or not has_time(WRAP_UP_SEC):
-                await self.session.log("Audit passed. Finalizing submission.")
+            eval_data = TitanEvaluator.parse_verifier_output(verdict)
+            is_pass = eval_data.get("passed", False)
+            hard_constraints_met = eval_data.get("hard_constraints_met", False)
+            est_score = eval_data.get("estimated_score", 0.0)
+
+            # Strict Gate: Must pass all hard constraints and achieve score >= 0.95
+            if is_pass and hard_constraints_met and est_score >= TitanEvaluator.SCORE_THRESHOLD:
+                audit_passed = True
+                await self.session.log(f"Audit PASSED with estimated score {est_score} (Hard constraints: 100%). Finalizing.")
+                break
+
+            if not has_time(WRAP_UP_SEC):
+                await self.session.log(f"Time limit reached. Finalizing with latest deliverables (Audit status: {is_pass}).")
                 break
 
             # Fix round feedback to worker
@@ -405,7 +426,7 @@ class TitanEngine:
                 "role": "user",
                 "content": (
                     f"[PEER REVIEW AUDIT DEFICIENCIES]:\n{verdict}\n\n"
-                    "Fix every deficiency noted above, re-verify with Python, and output an updated final summary."
+                    "Fix every deficiency noted above. Reopen and verify the actual exported files directly. Output an updated final summary."
                 ),
             })
             summary = await self.agent_loop(
@@ -414,5 +435,16 @@ class TitanEngine:
                 WRAP_UP_SEC,
                 final=True,
             ) or summary
+
+            # Re-hash deliverables to ensure modifications were captured
+            self.deliverable_hashes = await self.compute_deliverable_hashes()
+
+        # If fix occurred, perform final automated deliverable sanity check
+        final_check = await DeliverablesGuard.verify_deliverables(
+            self.expected_deliverables,
+            self.session.read_file,
+            self.session.exec,
+        )
+        await self.session.log(f"Final deliverable status: {json.dumps(final_check)}")
 
         return summary or self.session.final_message
