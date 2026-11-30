@@ -13,6 +13,8 @@ from toolkits.titan_structural import load_aisc_shapes, beam_simply_supported_ud
 from toolkits.titan_mep import Point3D, BoundingBox3D, Orthogonal3DRouter
 from toolkits.titan_geotech import primary_consolidation_settlement, rankine_active_earth_pressure
 from toolkits.titan_electrical import ac_voltage_drop, cable_ampacity_derated
+from toolkits.titan_hvac import required_airflow_si, required_airflow_cfm, chilled_water_flow_gpm, compute_pue
+from toolkits.titan_bim import PureIfcBuilder, validate_ifc_syntax
 from titan_evaluator import TitanEvaluator, EvaluationMode, CriterionResult
 from titan_guard import RepeatToolGuard, DeliverablesGuard
 
@@ -111,6 +113,34 @@ class TestTitanToolkits(unittest.TestCase):
         score, hard_met = TitanEvaluator.evaluate_weighted_rubric(criteria)
         self.assertGreaterEqual(score, 0.95)
         self.assertTrue(hard_met)
+
+    def test_hvac_airflow_and_pue(self):
+        # 100 kW heat load, delta_T = 15 K
+        v_dot = required_airflow_si(heat_load_kw=100.0, delta_t_c=15.0)
+        self.assertGreater(v_dot, 5.0)
+        # CFM calculation
+        cfm = required_airflow_cfm(heat_load_kw=100.0, delta_t_f=27.0)
+        self.assertGreater(cfm, 10000.0)
+        # Chilled water flow for 50 TR with 10F delta T
+        gpm = chilled_water_flow_gpm(cooling_load_tons=50.0, delta_t_f=10.0)
+        self.assertEqual(gpm, 120.0)
+        # PUE
+        pue = compute_pue(total_facility_power_kw=1250.0, it_equipment_power_kw=1000.0)
+        self.assertAlmostEqual(pue, 1.25, places=2)
+
+    def test_bim_ifc_generation_and_validation(self):
+        builder = PureIfcBuilder(project_name="DataCenter_Site_Alpha")
+        e1 = builder.add_entity("IFCPROJECT", "'0Yv$810010000000000000'", "#2", "'DataCenter_Alpha'", "''", "''", "''", "''", "#3")
+        self.assertEqual(e1, 1)
+        ifc_str = builder.generate_ifc_content()
+        self.assertIn("ISO-10303-21;", ifc_str)
+        self.assertIn("IFCPROJECT", ifc_str)
+        self.assertIn("END-ISO-10303-21;", ifc_str)
+
+        val = validate_ifc_syntax(ifc_str)
+        self.assertTrue(val["is_valid"])
+        self.assertEqual(len(val["errors"]), 0)
+        self.assertGreaterEqual(val["entity_count"], 1)
 
     def test_repeat_tool_guard(self):
         guard = RepeatToolGuard(thresholds=(3, 5))

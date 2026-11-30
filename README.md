@@ -32,6 +32,14 @@ Combines the multi-phase decomposition of `plan-verify` with architectural patte
 | `titan_guard.py` | DeepSeek-style `RepeatToolGuard` (anti-loop) and `DeliverablesGuard` (file verification). |
 | `titan_compaction.py` | DeepSeek-style tool output pruner and dynamic conversation compactor. |
 | `titan_prompts.py` | Domain-specific physical engineering system directives and role prompts. |
+| `titan_evaluator.py` | Dual-mode autojudge enforcing $s = 0.4p + 0.6GO'$ with strict $G=1$ threshold $\ge 0.95$. |
+| `toolkits/` | Pre-built engineering packages dynamically injected into `/app/.titan_toolkits` in the task container. |
+| `toolkits/titan_mep.py` | 3D A* clash-free orthogonal routing with continuous segment collision detection. |
+| `toolkits/titan_structural.py` | AISC 360-16 Ch. E3 column buckling, beam deflections, and AISC W-shapes DB. |
+| `toolkits/titan_geotech.py` | 1D Terzaghi consolidation settlement and Rankine active earth pressure. |
+| `toolkits/titan_electrical.py` | AC single/three-phase voltage drop and IEEE/NEC ampacity derating. |
+| `toolkits/titan_hvac.py` | Thermal dissipation, airflow CFM, chilled water GPM, and data hall PUE. |
+| `toolkits/titan_bim.py` | Pure Python IFC4 Step-file generator and syntax validator for BIM/site models. |
 | `taskbridge.py` | Official competition WebSocket protocol bridge. |
 | `submission.yaml` | Submission declaration with `google-cloud/claude-opus-5-5` and `uv` build instructions. |
 | `requirements.txt` | Minimal pinned Python dependencies (`openai`, `websockets`). |

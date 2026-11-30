@@ -156,6 +156,25 @@ class TitanEngine:
                 hashes[p] = "NOT_FOUND"
         return hashes
 
+    async def inject_toolkits(self) -> None:
+        """Injects high-performance engineering toolkits into the task container at /app/.titan_toolkits."""
+        try:
+            toolkits_dir = os.path.join(os.path.dirname(__file__), "toolkits")
+            if not os.path.isdir(toolkits_dir):
+                return
+            await self.session.exec("mkdir -p /app/.titan_toolkits")
+            for fname in os.listdir(toolkits_dir):
+                fpath = os.path.join(toolkits_dir, fname)
+                if os.path.isfile(fpath):
+                    with open(fpath, "rb") as f:
+                        data = f.read()
+                    await self.session.write_file(f"/app/.titan_toolkits/{fname}", data)
+            # Create __init__.py so it is an importable package
+            await self.session.write_file("/app/.titan_toolkits/__init__.py", b"")
+            await self.session.log("Engineering toolkits injected into /app/.titan_toolkits successfully.")
+        except Exception as exc:
+            await self.session.log(f"Warning: could not inject toolkits: {exc}")
+
     async def execute_tool(self, name: str, args: dict[str, Any]) -> str:
         repeat_warning = self.repeat_guard.record_call(name, args)
 
@@ -167,7 +186,8 @@ class TitanEngine:
                 left = self.session.time_left()
                 if left is not None:
                     t_sec = min(t_sec, max(1, int(left - WRAP_UP_SEC)))
-                res = await self.session.exec(cmd, timeout_sec=t_sec)
+                full_cmd = f"export PYTHONPATH=/app/.titan_toolkits:$PYTHONPATH; {cmd}"
+                res = await self.session.exec(full_cmd, timeout_sec=t_sec)
                 timed_out = " (timed out)" if res.get("timed_out") else ""
                 output = f"exit code {res.get('exit_code')}{timed_out}\n{res.get('output', '')}"
             elif name == "read_file":
@@ -325,6 +345,11 @@ class TitanEngine:
 
         task_instruction = self.session.instruction
         workdir = self.session.workdir
+
+        # ========================================================
+        # INJECT PRE-BUILT ENGINEERING TOOLKITS
+        # ========================================================
+        await self.inject_toolkits()
 
         # ========================================================
         # PHASE 1: PLANNER (10% Time)

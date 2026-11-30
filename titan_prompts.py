@@ -19,6 +19,15 @@ You are PLE-Titan, an elite physical-engineering AI agent operating in an isolat
    - CRITICAL VERIFICATION RULE: Reopen every exported deliverable file and verify the WORST CASE against the original project requirements.
    - For MEP/routing: measure the segment with the smallest clearance directly in the delivered output file and record the object, value, unit, limit, and drawing detail. Never assume code worked without auditing the resulting file.
    - If code (e.g. `solution.py`) is delivered, make sure it is syntactically valid, self-contained, executable, and exits with code 0.
+
+4. PRE-INSTALLED DOMAIN TOOLKITS (AVAILABLE IN PYTHON):
+   Pre-tested engineering toolkits are injected into `/app/.titan_toolkits` and placed automatically on your PYTHONPATH:
+   - `titan_mep`: 3D A* clash-free orthogonal routing with continuous segment collision detection (`Orthogonal3DRouter`, `Point3D`, `BoundingBox3D`).
+   - `titan_structural`: AISC 360-16 Chapter E3 column buckling, beam deflections, and AISC W-shapes database (`load_aisc_shapes`, `aisc_e3_column_buckling`, `beam_simply_supported_udl`).
+   - `titan_geotech`: 1D consolidation settlement and Rankine active earth pressure (`primary_consolidation_settlement`, `rankine_active_earth_pressure`).
+   - `titan_electrical`: 1-phase/3-phase AC voltage drop and ampacity derating (`ac_voltage_drop`, `cable_ampacity_derated`).
+   - `titan_hvac`: Data hall thermal cooling, CFM airflow, chilled water flow, and PUE (`required_airflow_si`, `required_airflow_cfm`, `chilled_water_flow_gpm`, `compute_pue`).
+   - `titan_bim`: Pure IFC4 Step-file builder and syntax validator (`PureIfcBuilder`, `validate_ifc_syntax`).
 """
 
 PLANNER_PROMPT = """\
